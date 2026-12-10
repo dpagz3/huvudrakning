@@ -4,8 +4,8 @@ import { makeRng } from './rng.js';
 import { SKILLS } from './skills.js';
 import { TRACKS } from './tracks.js';
 import { median, needsPrereq } from './adapt.js';
-import { planRound, makeQuestion } from './round.js';
-import { recordAnswer, dueMistakes, finishRound, weakest, parseBackup, gradeOf } from './state.js';
+import { trainPlan, makeQuestion } from './round.js';
+import { recordAnswer, dueMistakes, finishRound, weakest, parseBackup, gradeOf, bestKey, roundsFor } from './state.js';
 import { openStore } from './store.js';
 import { lineChart } from './charts.js';
 
@@ -33,8 +33,22 @@ const ask = (title, text, yes, act) => {
 };
 
 // ---------- Start ----------
+// Vald färdighet på vald nivå, annars null (blandat).
+const focusNow = () => levels[state.settings.level - 1].skills.includes(state.settings.focus) ? state.settings.focus : null;
+const lowerFirst = t => t[0].toLowerCase() + t.slice(1);
+const trainLabel = f => f ? `Träna ${lowerFirst(SKILLS[f].name)}` : 'Träna blandat';
+
 const gradeBubbles = g => h('span', { class: 'bubbles small', role: 'img', 'aria-label': `Svårighet ${g} av 3` },
   [1, 2, 3].map(i => h('i', { class: i <= g ? 'fill' : '' })));
+
+// Ett val åt gången: Blandat eller en färdighet. Vanliga radioknappar, så att skärmläsare förstår gruppen.
+function picker(level) {
+  const cur = focusNow(), pick = f => { state.settings.focus = f; save(); home(); };
+  const row = (f, label, extra) => h('label', {}, h('input', { type: 'radio', name: 'focus', checked: cur === f, onchange: () => pick(f) }),
+    h('span', {}, label), extra);
+  return h('fieldset', { class: 'skills pick' }, h('legend', {}, 'Vad vill du träna?'),
+    row(null, 'Blandat'), level.skills.map(id => row(id, SKILLS[id].name, gradeBubbles(gradeOf(state, id)))));
+}
 
 function home() {
   const set = state.settings, due = dueMistakes(state, today()).length;
@@ -50,25 +64,26 @@ function home() {
       h('ol', { class: 'levels' }, levels.map((l, i) => h('li', { class: l.skills.length ? 'open' : 'later' },
         h('div', { class: 'lv' }, h('h2', {}, `${i + 1}. ${l.name}`), !l.skills.length && h('span', { class: 'soon' }, 'Kommer')),
         h('p', {}, l.about),
-        l.skills.length > 0 && h('ul', { class: 'skills' }, l.skills.map(id => h('li', {}, SKILLS[id].name, gradeBubbles(gradeOf(state, id)))))))),
+        l.skills.length > 0 && (i === set.level - 1 ? picker(l)
+          : h('ul', { class: 'skills' }, l.skills.map(id => h('li', {}, SKILLS[id].name, gradeBubbles(gradeOf(state, id))))))))),
     ),
     h('footer', { class: 'dock' },
       h('div', { class: 'opts' }, h('div', { class: 'opt' }, h('span', {}, 'Uppgifter'), seg), h('label', { class: 'opt' }, h('span', {}, 'Klocka'), clock)),
-      button('Starta träningen', () => startRound('train'), 'main wide'),
+      button(trainLabel(focusNow()), () => startRound('train'), 'main wide'),
       h('div', { class: 'row' },
         h('button', { class: 'quiet', type: 'button', disabled: !due, onclick: () => startRound('mistakes') }, due ? `Mina misstag (${due})` : 'Inga misstag'),
-        button('Historik', history))));
+        button('Historik', () => history()))));
 }
 
 // ---------- Omgång ----------
 function startRound(mode) {
   const rng = makeRng(crypto.getRandomValues(new Uint32Array(1))[0]);
   const level = state.settings.level, due = dueMistakes(state, today());
-  const here = due.filter(m => levels[level - 1].skills.includes(m.skill));
+  const focus = mode === 'train' ? focusNow() : null;
   const clockOn = mode === 'train' && state.settings.clock;
   const plan = mode === 'mistakes'
     ? rng.shuffle(due).slice(0, 10).map(mistake => ({ kind: 'mistake', mistake }))
-    : planRound({ count: state.settings.count, skills: levels[level - 1].skills, lower: levels.slice(0, level - 1).flatMap(l => l.skills), mistakes: here, rng });
+    : trainPlan({ levels, level, focus, due, count: state.settings.count, rng });
   const used = new Set(), log = [];
   let i = 0, q, typed = '', phase = 'ask', started = 0, spent = 0, paused = false, shownAt = 0, tick;
 
@@ -122,13 +137,13 @@ function startRound(mode) {
     if (phase !== 'shown') return;
     if (++i < plan.length) return ask1();
     phase = 'end'; clearInterval(tick);
-    const round = { level, mode, count: plan.length, ok: log.filter(x => x.ok).length, ms: total(), medianMs: median(log.map(x => x.ms)), clock: clockOn, paused, at: Date.now() };
+    const round = { level, ...(focus && { skill: focus }), mode, count: plan.length, ok: log.filter(x => x.ok).length, ms: total(), medianMs: median(log.map(x => x.ms)), clock: clockOn, paused, at: Date.now() };
     const pb = finishRound(state, round); save(); result(round, pb, log);
   }
   const quit = () => ask('Avsluta omgången?', 'Svaren du har gett är sparade, men omgången hamnar inte i historiken.', 'Avsluta', leave);
 
   show('round',
-    h('header', { class: 'field bar' }, button('Avsluta', quit, 'onfield'), h('h1', { class: 'vh', tabindex: '-1' }, mode === 'train' ? 'Träning' : 'Mina misstag'), time),
+    h('header', { class: 'field bar' }, button('Avsluta', quit, 'onfield'), h('h1', { class: 'vh', tabindex: '-1' }, mode === 'train' ? (focus ? SKILLS[focus].name : 'Träning') : 'Mina misstag'), time),
     h('main', {}, strip, h('div', { class: 'sheet' }, problem, answer, verdict, dunno)), pad);
   onKey = e => {
     if (document.querySelector('dialog')) return;
@@ -148,7 +163,7 @@ function startRound(mode) {
 
 // ---------- Resultat ----------
 function result(r, pb, log) {
-  const ids = [...new Set(log.map(x => x.q.skill))], weak = weakest(state, ids);
+  const ids = [...new Set(log.map(x => x.q.skill))], weak = ids.length > 1 && weakest(state, ids), best = state.best[bestKey(r)];
   const stuck = ids.find(id => SKILLS[id].prereq.length && needsPrereq(state.skills[id].recent));
   const misses = log.filter(x => !x.ok);
   const fact = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
@@ -157,20 +172,27 @@ function result(r, pb, log) {
     h('main', {},
       h('div', { class: 'bubbles', role: 'img', 'aria-label': `${r.ok} rätt, ${misses.length} fel` }, log.map(x => h('i', { class: x.ok ? 'fill' : 'miss' }))),
       h('dl', {}, fact('Träffsäkerhet', `${Math.round(100 * r.ok / r.count)} %`), r.clock && fact('Total tid', clockText(r.ms)), r.clock && fact('Mediantid per uppgift', seconds(r.medianMs)),
-        r.clock && state.best[`${r.level}:${r.count}`] && fact('Personbästa', clockText(state.best[`${r.level}:${r.count}`])), weak && fact('Träna mer på', SKILLS[weak].name)),
+        r.clock && best && fact('Personbästa', clockText(best)), weak && fact('Träna mer på', SKILLS[weak].name)),
       stuck && h('p', { class: 'note' }, `${SKILLS[stuck].name} bygger på ${SKILLS[SKILLS[stuck].prereq[0]].name.toLowerCase()}. Sitter det säkert går resten lättare.`),
       misses.length > 0 && h('section', {}, h('h2', {}, 'Titta på de här igen'), h('ul', { class: 'misses' }, misses.map(x =>
         h('li', {}, h('span', {}, `${x.q.text} = `, h('strong', {}, format(x.q.answer))), h('s', {}, x.typed || 'inget svar')))))),
-    h('footer', { class: 'dock' }, button('Träna igen', () => startRound('train'), 'main wide'), button('Till start', home, 'quiet wide')));
+    h('footer', { class: 'dock' }, button(r.skill ? `Träna ${lowerFirst(SKILLS[r.skill].name)} igen` : 'Träna igen', () => startRound('train'), 'main wide'), button('Till start', home, 'quiet wide')));
 }
 
 // ---------- Historik ----------
-function history() {
-  const rs = state.rounds.filter(r => r.mode === 'train').slice(-30), timed = rs.filter(r => r.clock);
+// Historiken visar blandat eller en färdighet, aldrig båda i samma diagram.
+// Den öppnas på det som är valt på startsidan. Listan i historiken byter bara vad som visas just nu.
+function history(choice) {
+  const have = levels.flatMap(l => l.skills).filter(id => roundsFor(state, id).length);
+  const want = choice === undefined ? focusNow() : choice, shown = have.includes(want) ? want : null;
+  const pick = have.length > 0 && h('label', { class: 'opt show' }, h('span', {}, 'Visa'),
+    h('select', { onchange: e => history(e.target.value || null) },
+      h('option', { value: '', selected: shown === null }, 'Blandat'), have.map(id => h('option', { value: id, selected: shown === id }, SKILLS[id].name))));
+  const rs = roundsFor(state, shown).slice(-30), timed = rs.filter(r => r.clock);
   const date = r => new Date(r.at).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' });
   const acc = rs.map(r => ({ label: date(r), y: 100 * r.ok / r.count })), med = timed.map(r => ({ label: date(r), y: r.medianMs / 1000 }));
   const top = Math.max(2, Math.ceil(Math.max(0, ...med.map(p => p.y)) / 2) * 2);
-  show('history', backBar('Historik'), h('main', {}, !rs.length
+  show('history', backBar('Historik'), h('main', {}, pick, !rs.length
     ? h('p', { class: 'empty' }, 'Här ser du hur träffsäkerhet och tid utvecklas. Kör en omgång så kommer den första punkten.')
     : [lineChart({ title: 'Träffsäkerhet per omgång', points: acc, max: 100, show: v => `${Math.round(v)} %` }),
       med.length > 0 && lineChart({ title: 'Mediantid per uppgift', points: med, max: top, show: v => `${v.toFixed(v % 1 ? 1 : 0).replace('.', ',')} s` }),
@@ -197,7 +219,7 @@ function settings() {
     h('section', {}, h('h2', {}, 'Dina resultat'), h('p', {}, 'Resultaten finns bara på den här telefonen och skickas inte till någon. Tar du bort appen försvinner de.'),
       PREVIEW ? h('p', { class: 'note' }, 'Säkerhetskopia och installation finns i den riktiga appen, inte i den här provversionen.')
         : h('div', { class: 'stack' }, button('Spara säkerhetskopia', backup), file, h('label', { class: 'quiet btn', for: 'backup' }, 'Läs in säkerhetskopia'))),
-    msg, h('p', { class: 'ver' }, 'Version 0.1, nivå 1')));
+    msg, h('p', { class: 'ver' }, 'Version 0.2, nivå 1')));
 }
 
 // ---------- Installation på iPhone ----------

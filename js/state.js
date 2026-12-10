@@ -1,10 +1,11 @@
 import { SKILLS } from './skills.js';
 import { nextGrade } from './adapt.js';
 
-const VERSION = 1, APP = 'huvudrakning';
+// Version 2 (app 0.2): val av färdighet. Data från version 1 (app 0.1) läses och räknas som blandat.
+const VERSION = 2, APP = 'huvudrakning';
 export const newState = () => ({
   app: APP, v: VERSION, nextId: 1, skills: {}, mistakes: [], rounds: [], best: {},
-  settings: { level: 1, count: 10, clock: true, installHidden: false },
+  settings: { level: 1, count: 10, clock: true, installHidden: false, focus: null },
 });
 export const gradeOf = (s, id) => s.skills[id]?.grade ?? 1;
 
@@ -31,10 +32,15 @@ export function recordAnswer(s, { question: q, ok, ms, clock, day, mistakeId }) 
 }
 export const dueMistakes = (s, day) => s.mistakes.filter(m => !m.okDays.includes(day));
 
+/** Personbästa gäller per nivå och antal för blandat, per färdighet och antal annars. */
+export const bestKey = r => `${r.skill ?? r.level}:${r.count}`;
+/** Träningsomgångar för blandat (focus null) eller en färdighet. Omgångar utan skill är blandade. */
+export const roundsFor = (s, focus) => s.rounds.filter(r => r.mode === 'train' && (r.skill ?? null) === focus);
+
 /** Sparar omgången. best är true vid nytt personbästa, previous är det förra i ms. */
 export function finishRound(s, r) {
   s.rounds = [...s.rounds, r].slice(-200);
-  const key = `${r.level}:${r.count}`, previous = s.best[key] ?? null;
+  const key = bestKey(r), previous = s.best[key] ?? null;
   const counts = r.mode === 'train' && r.clock && !r.paused && r.ok / r.count >= 0.8;
   const best = counts && (previous === null || r.ms < previous);
   if (best) s.best[key] = r.ms;
@@ -61,18 +67,22 @@ const skill = x => obj(x) && int(x.grade, 1, 3) && list(x.window, 5, ans) && lis
 const mistake = m => obj(m) && typeof m.id === 'string' && known(m.skill) && int(m.grade, 1, 3)
   && typeof m.text === 'string' && m.text.length <= 60 && obj(m.answer)
   && int(m.answer.n, -1e7, 1e7) && int(m.answer.d, 1, 1e7) && ['same', 'new'].includes(m.stage) && list(m.okDays, 2, day);
-const round = r => obj(r) && int(r.level, 1, 5) && ['train', 'mistakes'].includes(r.mode) && int(r.count, 1, 30)
+const focus = x => x === null || known(x);
+const round = v => r => obj(r) && (v === 1 ? !('skill' in r) : r.skill === undefined || known(r.skill)) && int(r.level, 1, 5) && ['train', 'mistakes'].includes(r.mode) && int(r.count, 1, 30)
   && int(r.ok, 0, r.count) && num(r.ms) && num(r.medianMs) && bool(r.clock) && bool(r.paused) && num(r.at);
-const settings = x => obj(x) && int(x.level, 1, 5) && [10, 20, 30].includes(x.count) && bool(x.clock) && bool(x.installHidden);
+const settings = v => x => obj(x) && int(x.level, 1, 5) && [10, 20, 30].includes(x.count) && bool(x.clock) && bool(x.installHidden)
+  && (v === 1 ? !('focus' in x) : focus(x.focus));
+const bestOk = v => ([k, x]) => { const [a, n] = k.split(':'); return /^(10|20|30)$/.test(n ?? '') && num(x) && (/^[1-5]$/.test(a) || (v > 1 && known(a))); };
 
 export function parseBackup(json) {
   let s;
   try { s = JSON.parse(json); } catch { return null; }
-  const ok = obj(s) && s.app === APP && s.v === VERSION && int(s.nextId, 1, 1e9) && settings(s.settings)
+  const v = obj(s) && [1, VERSION].includes(s.v) ? s.v : 0;
+  const ok = v && s.app === APP && int(s.nextId, 1, 1e9) && settings(v)(s.settings)
     && obj(s.skills) && Object.entries(s.skills).every(([id, x]) => known(id) && skill(x))
-    && list(s.mistakes, 200, mistake) && list(s.rounds, 200, round)
-    && obj(s.best) && Object.entries(s.best).every(([k, x]) => /^[1-5]:(10|20|30)$/.test(k) && num(x));
+    && list(s.mistakes, 200, mistake) && list(s.rounds, 200, round(v))
+    && obj(s.best) && Object.entries(s.best).every(bestOk(v));
   if (!ok) return null;
-  const { app, v, nextId, skills, mistakes, rounds, best } = s;
-  return { app, v, nextId, skills, mistakes, rounds, best, settings: s.settings };
+  const { app, nextId, skills, mistakes, rounds, best } = s, { level, count, clock, installHidden } = s.settings;
+  return { app, v: VERSION, nextId, skills, mistakes, rounds, best, settings: { level, count, clock, installHidden, focus: s.settings.focus ?? null } };
 }

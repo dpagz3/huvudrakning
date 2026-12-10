@@ -1,5 +1,5 @@
 // Höj VERSION vid varje släpp. Den nya versionen börjar gälla när appen har stängts och öppnas igen.
-const PREFIX = 'huvudrakning-', VERSION = '0.1.0', CACHE = PREFIX + VERSION;
+const PREFIX = 'huvudrakning-', VERSION = '0.2.0', CACHE = PREFIX + VERSION;
 const ASSETS = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'fonts/lexend.woff2',
   'js/adapt.js', 'js/app.js', 'js/charts.js', 'js/dom.js', 'js/rational.js', 'js/rng.js', 'js/round.js',

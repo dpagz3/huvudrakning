@@ -10,6 +10,15 @@ export function planRound({ count, skills, lower, mistakes, rng }) {
   return rng.shuffle([...fresh, ...m, ...rev]);
 }
 
+/** Planerar en träningsomgång. Med en vald färdighet (focus) kommer allt därifrån, även
+ *  misstagen, och inget repeteras från lägre nivå. En färdighet som inte finns på nivån räknas som blandat. */
+export function trainPlan({ levels, level, focus, due, count, rng }) {
+  const here = levels[level - 1].skills, one = here.includes(focus);
+  const skills = one ? [focus] : here;
+  const lower = one ? [] : levels.slice(0, level - 1).flatMap(l => l.skills);
+  return planRound({ count, skills, lower, mistakes: due.filter(m => skills.includes(m.skill)), rng });
+}
+
 /** Skapar uppgiften när den ska visas, så att svårigheten hinner anpassas under omgången. */
 export function makeQuestion(slot, state, rng, used) {
   const m = slot.mistake;
